@@ -41,11 +41,26 @@ class PortfolioOptimizer:
     @staticmethod
     def hierarchical_risk_parity(returns: pd.DataFrame) -> pd.Series:
         """Hierarchical Risk Parity (HRP) using tree clustering."""
-        corr = returns.corr().fillna(0.0)
-        dist = np.sqrt(0.5 * (1 - corr))
-        # Condense the square distance matrix into the upper-triangular vector scipy expects
+        # Clean returns and drop empty columns
+        clean_ret = returns.dropna(how='all', axis=1).dropna(how='all', axis=0)
+        n_assets = clean_ret.shape[1]
+
+        # Edge cases: 0 or 1 asset
+        if n_assets == 0:
+            return pd.Series(dtype=float)
+        if n_assets == 1:
+            return pd.Series([1.0], index=clean_ret.columns)
+
+        corr = clean_ret.corr().fillna(0.0)
+        dist = np.sqrt(0.5 * np.clip(1.0 - corr.values, 0.0, 2.0))
+
+        # Condense distance matrix
         from scipy.spatial.distance import squareform
-        condensed_dist = squareform(dist.values, checks=False)
+        condensed_dist = squareform(dist, checks=False)
+
+        if len(condensed_dist) == 0:
+            return pd.Series(1.0 / n_assets, index=clean_ret.columns)
+
         link = sch.linkage(condensed_dist, method='ward')
         sort_ix = sch.leaves_list(link)
         sort_ix = corr.index[sort_ix].tolist()
@@ -80,9 +95,12 @@ class PortfolioOptimizer:
                     weights[c2] *= (1 - alpha)
             return weights
 
-        cov = returns.cov()
+        cov = clean_ret.cov().fillna(0.0)
         hrp_weights = recursive_bisection(cov, sort_ix)
-        return hrp_weights / hrp_weights.sum()
+        total_w = hrp_weights.sum()
+        if total_w == 0 or np.isnan(total_w):
+            return pd.Series(1.0 / n_assets, index=clean_ret.columns)
+        return hrp_weights / total_w
 
     @staticmethod
     def max_sharpe(expected_returns: pd.Series, cov_matrix: pd.DataFrame, max_weight: float = 0.2) -> pd.Series:

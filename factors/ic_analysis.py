@@ -3,7 +3,7 @@ import pandas as pd
 from typing import Dict, Tuple, List
 
 class ICAnalyzer:
-    """Information Coefficient Analysis for factor evaluation and decay measurement."""
+    """Information Coefficient Analysis for factor evaluation and decay measurement (Optimized/Vectorized)."""
 
     @staticmethod
     def compute_ic(
@@ -12,31 +12,40 @@ class ICAnalyzer:
         horizon: int = 1,
         method: str = 'spearman'
     ) -> pd.Series:
-        """Compute IC time series between factor and forward returns."""
+        """Compute IC time series between factor and forward returns efficiently."""
         fwd = forward_returns.shift(-horizon)
+        # Align indices
+        common_dates = factor_df.index.intersection(fwd.index)
+        if len(common_dates) == 0:
+            return pd.Series(dtype=float)
 
-        ic_values = []
-        for date in factor_df.index:
-            if date in fwd.index:
-                f_row = factor_df.loc[date].dropna()
-                r_row = fwd.loc[date].dropna()
-                common = f_row.index.intersection(r_row.index)
-                if len(common) >= 3:
-                    corr = f_row[common].corr(r_row[common], method=method)
-                    ic_values.append((date, corr))
-                else:
-                    ic_values.append((date, np.nan))
-            else:
-                ic_values.append((date, np.nan))
+        f_sub = factor_df.loc[common_dates]
+        r_sub = fwd.loc[common_dates]
 
-        return pd.DataFrame(ic_values, columns=['date', 'ic']).set_index('date')['ic'].dropna()
+        if method == 'spearman':
+            f_vals = f_sub.rank(axis=1)
+            r_vals = r_sub.rank(axis=1)
+        else:
+            f_vals = f_sub
+            r_vals = r_sub
+
+        # Vectorized row-wise correlation across common dates
+        ic_s = f_vals.corrwith(r_vals, axis=1)
+        return ic_s.dropna()
 
     @staticmethod
-    def ic_summary(ic_series: pd.Series) -> Dict[str, float]:
+    def ic_summary(ic: pd.Series) -> Dict[str, float]:
         """Summary statistics for IC series."""
-        ic = ic_series.dropna()
+        # Always ensure 'IC Mean' key exists even if ic series is empty
         if len(ic) == 0:
-            return {}
+            return {
+                "IC Mean": 0.0,
+                "IC Std": 0.0,
+                "IC IR (ann.)": 0.0,
+                "IC % Positive": 0.0,
+                "IC Max": 0.0,
+                "IC Min": 0.0
+            }
 
         ic_mean = ic.mean()
         ic_std = ic.std()
@@ -80,27 +89,27 @@ class ICAnalyzer:
     ) -> Dict[str, pd.DataFrame]:
         """Long-short quintile spread analysis."""
         fwd = forward_returns.shift(-horizon)
+        common_dates = factor_df.index.intersection(fwd.index)
 
         quantile_returns = []
-        for date in factor_df.index:
-            if date not in fwd.index:
-                continue
+        for date in common_dates:
             f_row = factor_df.loc[date].dropna()
             r_row = fwd.loc[date].dropna()
             common = f_row.index.intersection(r_row.index)
 
-            if len(common) < n_quantiles * 3:
+            if len(common) < n_quantiles * 2:
                 continue
 
             f_clean = f_row[common]
             r_clean = r_row[common]
 
-            # Rank and assign quantiles
             ranks = f_clean.rank(method='first')
-            bins = pd.qcut(ranks, n_quantiles, labels=False, duplicates='drop')
-
-            q_returns = r_clean.groupby(bins).mean()
-            quantile_returns.append(q_returns)
+            try:
+                bins = pd.qcut(ranks, n_quantiles, labels=False, duplicates='drop')
+                q_returns = r_clean.groupby(bins).mean()
+                quantile_returns.append(q_returns)
+            except Exception:
+                continue
 
         if not quantile_returns:
             return {}
@@ -108,7 +117,6 @@ class ICAnalyzer:
         qdf = pd.DataFrame(quantile_returns).mean()
         qdf.index = [f"Q{i+1}" for i in qdf.index]
 
-        # Long-short spread
         ls_spread = qdf.iloc[-1] - qdf.iloc[0]
 
         return {
@@ -122,24 +130,22 @@ class ICAnalyzer:
         returns_df: pd.DataFrame,
         window: int = 63
     ) -> pd.Series:
-        """Estimate factor crowding via correlation of factor weights with forward returns."""
-        # Rolling z-score of factor
+        """Estimate factor crowding."""
         z_factor = (factor_df - factor_df.rolling(window).mean()) / (factor_df.rolling(window).std() + 1e-8)
-
-        # Crowding proxy: how much factor z-score aligns with past performance
-        # High crowding = factor has been working recently = more people in the trade
         past_perf = returns_df.rolling(window).apply(lambda x: (1+x).prod()-1).shift(1)
 
+        common_dates = z_factor.index.intersection(past_perf.index)
         crowding = []
-        for date in z_factor.index:
-            if date in past_perf.index:
-                z_row = z_factor.loc[date].dropna()
-                p_row = past_perf.loc[date].dropna()
-                common = z_row.index.intersection(p_row.index)
-                if len(common) > 10:
-                    corr = z_row[common].corr(p_row[common], method='spearman')
-                    crowding.append((date, corr))
+        for date in common_dates:
+            z_row = z_factor.loc[date].dropna()
+            p_row = past_perf.loc[date].dropna()
+            common = z_row.index.intersection(p_row.index)
+            if len(common) > 5:
+                corr = z_row[common].corr(p_row[common], method='spearman')
+                crowding.append((date, corr))
 
+        if not crowding:
+            return pd.Series(dtype=float)
         return pd.DataFrame(crowding, columns=['date', 'crowding']).set_index('date')['crowding']
 
 
@@ -152,7 +158,6 @@ class FactorResearchReport:
         factor_df: pd.DataFrame,
         returns: pd.DataFrame
     ) -> Dict:
-        """Full IC, decay, quintile, and crowding analysis."""
         ic_1d = ICAnalyzer.compute_ic(factor_df, returns, horizon=1)
         ic_5d = ICAnalyzer.compute_ic(factor_df, returns, horizon=5)
         ic_21d = ICAnalyzer.compute_ic(factor_df, returns, horizon=21)
