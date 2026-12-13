@@ -264,32 +264,24 @@ section[data-testid="stSidebar"] label {{
 """
 
 st.set_page_config(page_title="Quant Workbench", page_icon="⚡", layout="wide")
+st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
 # ── Header & Navigation Layout ───
-# We use a custom header row that contains the logo and tabs integrated together
-col_logo, col_nav, col_status = st.columns([0.4, 2.5, 0.5])
-
-with col_logo:
-    st.markdown(f"""
-    <div style="display:flex; align-items:center; gap:0.6rem; margin-top: 2px;">
-        <span style="font-size:1.2rem; padding:0.2rem 0.4rem; background:{BG_ELEVATED}; border:1px solid {BORDER}; border-radius:4px; color:{ACCENT_BLUE}; font-family:'JetBrains Mono',monospace; font-weight:700;">QT</span>
-        <div style="font-size:1.1rem; font-weight:700; color:{TEXT_PRIMARY}; letter-spacing:-0.02em; white-space:nowrap;">WORKBENCH</div>
+st.markdown(f"""
+<div style="display:flex; align-items:center; justify-content:space-between; padding: 0.2rem 0 0.8rem 0; border-bottom: 1px solid {BORDER}; margin-bottom: 1rem;">
+    <div style="display:flex; align-items:center; gap:0.75rem;">
+        <span style="font-size:1.2rem; padding:0.25rem 0.5rem; background:{BG_ELEVATED}; border:1px solid {BORDER}; border-radius:6px; color:{ACCENT_BLUE}; font-family:'JetBrains Mono',monospace; font-weight:700;">QT</span>
+        <div style="font-size:1.15rem; font-weight:700; color:{TEXT_PRIMARY}; letter-spacing:-0.02em; white-space:nowrap;">WORKBENCH</div>
     </div>
-    """, unsafe_allow_html=True)
-
-with col_nav:
-    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
-        "📈 Performance", "🧪 Factor Lab", "🤖 ML Alpha", "⚖️ Optimizers", "🔍 Regimes", "🛡️ Walk-Forward"
-    ])
-
-with col_status:
-    st.markdown(f"""
-    <div style="text-align:right; margin-top: 8px;">
+    <div style="display:flex; align-items:center; gap:0.5rem;">
         <span class="status-badge bull">● LIVE</span>
     </div>
-    """, unsafe_allow_html=True)
+</div>
+""", unsafe_allow_html=True)
 
-st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
+tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
+    "📈 Performance", "🧪 Factor Lab", "🤖 ML Alpha", "⚖️ Optimizers", "🔍 Regimes", "🛡️ Walk-Forward"
+])
 
 # ── Sidebar ───
 with st.sidebar:
