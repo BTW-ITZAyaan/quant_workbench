@@ -264,26 +264,32 @@ section[data-testid="stSidebar"] label {{
 """
 
 st.set_page_config(page_title="Quant Workbench", page_icon="⚡", layout="wide")
-st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
-# ── Header ───
-col_title, col_status = st.columns([2, 1])
-with col_title:
+# ── Header & Navigation Layout ───
+# We use a custom header row that contains the logo and tabs integrated together
+col_logo, col_nav, col_status = st.columns([0.4, 2.5, 0.5])
+
+with col_logo:
     st.markdown(f"""
-    <div style="display:flex; align-items:center; gap:0.75rem;">
-        <span style="font-size:1.4rem; padding:0.3rem 0.5rem; background:{BG_ELEVATED}; border:1px solid {BORDER}; border-radius:6px; color:{ACCENT_BLUE}; font-family:'JetBrains Mono',monospace;">QT</span>
-        <div>
-            <div style="font-size:1.25rem; font-weight:700; color:{TEXT_PRIMARY}; letter-spacing:-0.01em;">Quant Research Workbench</div>
-            <div style="font-size:0.75rem; color:{TEXT_SECONDARY}; font-weight:400;">Multi-Factor Alpha Engine · IC Analytics · ML Rankers · Portfolio Optimization</div>
-        </div>
+    <div style="display:flex; align-items:center; gap:0.6rem; margin-top: 2px;">
+        <span style="font-size:1.2rem; padding:0.2rem 0.4rem; background:{BG_ELEVATED}; border:1px solid {BORDER}; border-radius:4px; color:{ACCENT_BLUE}; font-family:'JetBrains Mono',monospace; font-weight:700;">QT</span>
+        <div style="font-size:1.1rem; font-weight:700; color:{TEXT_PRIMARY}; letter-spacing:-0.02em; white-space:nowrap;">WORKBENCH</div>
     </div>
     """, unsafe_allow_html=True)
+
+with col_nav:
+    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
+        "📈 Performance", "🧪 Factor Lab", "🤖 ML Alpha", "⚖️ Optimizers", "🔍 Regimes", "🛡️ Walk-Forward"
+    ])
+
 with col_status:
     st.markdown(f"""
-    <div style="text-align:right;">
-        <span class="status-badge bull">● ENGINE LIVE</span>
+    <div style="text-align:right; margin-top: 8px;">
+        <span class="status-badge bull">● LIVE</span>
     </div>
     """, unsafe_allow_html=True)
+
+st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
 # ── Sidebar ───
 with st.sidebar:
@@ -377,10 +383,6 @@ def make_bar_chart(x, y, title, colors=None, x_title="", y_title=""):
     fig.update_layout(title=dict(text=title, x=0.02), xaxis_title=x_title, yaxis_title=y_title, showlegend=False, height=300)
     return fig
 
-# ── Tabs ───
-tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
-    "📈 Performance", "🧪 Factor Lab", "🤖 ML Alpha", "⚖️ Optimizers", "🔍 Regimes", "🛡️ Walk-Forward"
-])
 
 # ══════════════════════════════════════════════════════════════
 # TAB 1: BACKTEST PERFORMANCE
