@@ -1,103 +1,119 @@
+"""Daily backtester with drifting weights and size-aware transaction costs."""
+from typing import Dict, Optional, Union
+
 import numpy as np
 import pandas as pd
-from typing import Dict, Union, Optional
+
 
 class TransactionCostModel:
-    """Models realistic trading friction: fixed fees, proportional spread, and market impact."""
+    """Commission + half the bid-ask spread + square-root market impact."""
+
     def __init__(self, commission_bps: float = 1.0, spread_bps: float = 2.0, impact_coeff: float = 0.1):
-        self.commission_bps = commission_bps / 10000.0
-        self.spread_bps = spread_bps / 10000.0
+        self.commission = commission_bps / 10_000.0
+        self.half_spread = 0.5 * spread_bps / 10_000.0  # spread_bps is the FULL bid-ask spread
         self.impact_coeff = impact_coeff
 
-    def calculate_costs(self, turnover: pd.DataFrame, prices: pd.DataFrame, volume: Optional[pd.DataFrame] = None) -> pd.DataFrame:
-        """Calculate total transaction costs in currency/return units."""
-        # Proportional cost = commission + half spread
-        prop_cost = turnover.abs() * (self.commission_bps + 0.5 * self.spread_bps)
+    def calculate_costs(self, trades, participation=0.0, sigma=0.0):
+        """Cost as a fraction of portfolio value.
 
-        # Market impact model: impact ~ coeff * sigma * sqrt(trade_value / ADV)
-        # Simplified linear impact approximation for vectorized engine
-        impact_cost = pd.DataFrame(0.0, index=turnover.index, columns=turnover.columns)
-        if volume is not None and not volume.empty:
-            participation = turnover.abs() * prices / (volume * prices + 1e-8)
-            impact_cost = turnover.abs() * self.impact_coeff * np.sqrt(participation.clip(0, 1))
-
-        return prop_cost + impact_cost
+        trades: traded weight. participation: trade value / average daily dollar volume.
+        sigma: daily return volatility. Impact per unit traded is coeff * sigma * sqrt(participation).
+        """
+        impact = self.impact_coeff * sigma * np.sqrt(np.clip(participation, 0.0, 1.0))
+        return np.abs(trades) * (self.commission + self.half_spread + impact)
 
 
 class VectorizedBacktester:
-    """High-performance vectorized backtesting engine with realistic costs and risk constraints."""
+    """Backtest sparse rebalance targets.
+
+    Each row of ``weights`` is a target decided at that day's close and filled at
+    that close; it starts earning on the next day. Dates without a row are not
+    traded, so positions drift with prices. Uninvested cash earns zero.
+    """
+
     def __init__(self, initial_capital: float = 1_000_000.0, cost_model: Optional[TransactionCostModel] = None):
         self.initial_capital = initial_capital
         self.cost_model = cost_model or TransactionCostModel()
 
-    def run(self, prices: pd.DataFrame, weights: pd.DataFrame, volume: Optional[pd.DataFrame] = None) -> Dict[str, Union[pd.Series, pd.DataFrame]]:
-        """Run backtest given daily asset prices and target portfolio weights."""
-        # Align indices
-        prices = prices.sort_index().ffill().dropna(how='all')
-        weights = weights.reindex(prices.index).ffill().fillna(0.0)
+    def run(
+        self, prices: pd.DataFrame, weights: pd.DataFrame, volume: Optional[pd.DataFrame] = None
+    ) -> Dict[str, Union[pd.Series, pd.DataFrame]]:
+        prices = prices.sort_index().ffill().dropna(how="all")
+        targets = weights.reindex(index=prices.index, columns=prices.columns)
+        is_rebalance = targets.notna().any(axis=1).to_numpy()
+        targets = targets.fillna(0.0).to_numpy()
 
-        # Calculate asset returns
-        returns = prices.pct_change().fillna(0.0)
+        returns_df = prices.pct_change(fill_method=None)
+        returns = returns_df.fillna(0.0).to_numpy()
+        # Liquidity and volatility use only data known before the trading day
+        sigma = returns_df.rolling(20, min_periods=2).std().shift(1).fillna(0.0).to_numpy()
+        if volume is not None and not volume.empty:
+            dollar = volume.reindex(index=prices.index, columns=prices.columns) * prices
+            adv = dollar.rolling(20, min_periods=1).mean().shift(1).to_numpy()
+        else:
+            adv = np.full(returns.shape, np.nan)
 
-        # Turnover is absolute change in target weights
-        # Shift weights by 1 day to simulate execution at close/open of rebalance day
-        exec_weights = weights.shift(1).fillna(0.0)
-        turnover = (exec_weights - exec_weights.shift(1)).fillna(exec_weights)
+        n_days, n_assets = returns.shape
+        held = np.zeros(n_assets)
+        equity = self.initial_capital
+        net, gross, costs, turnover = (np.zeros(n_days) for _ in range(4))
+        held_history = np.zeros((n_days, n_assets))
 
-        # Transaction costs
-        costs = self.cost_model.calculate_costs(turnover, prices, volume)
-        total_costs = costs.sum(axis=1)
+        for t in range(n_days):
+            if t > 0 and is_rebalance[t - 1]:
+                trades = targets[t - 1] - held
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    participation = np.nan_to_num(np.abs(trades) * equity / adv[t], posinf=1.0)
+                costs[t] = self.cost_model.calculate_costs(trades, participation, sigma[t]).sum()
+                turnover[t] = np.abs(trades).sum()
+                held = targets[t - 1].copy()
 
-        # Strategy gross returns = sum of (weight * asset return)
-        gross_strategy_returns = (exec_weights * returns).sum(axis=1)
+            held_history[t] = held
+            gross[t] = held @ returns[t]
+            net[t] = gross[t] - costs[t]
+            held = held * (1.0 + returns[t]) / (1.0 + gross[t])
+            equity *= 1.0 + net[t]
 
-        # Net strategy returns after transaction costs (normalized by capital)
-        net_strategy_returns = gross_strategy_returns - total_costs
-
-        # Equity curve
-        equity_curve = self.initial_capital * (1.0 + net_strategy_returns).cumprod()
+        def series(values):
+            return pd.Series(values, index=prices.index)
 
         return {
-            "returns": net_strategy_returns,
-            "gross_returns": gross_strategy_returns,
-            "equity_curve": equity_curve,
-            "turnover": turnover.abs().sum(axis=1),
-            "costs": total_costs,
-            "weights": exec_weights
+            "returns": series(net),
+            "gross_returns": series(gross),
+            "equity_curve": series(self.initial_capital * np.cumprod(1.0 + net)),
+            "turnover": series(turnover),
+            "costs": series(costs),  # fraction of portfolio value, per day
+            "weights": pd.DataFrame(held_history, index=prices.index, columns=prices.columns),
         }
 
 
+def trim_to_first_trade(result: Dict) -> pd.Series:
+    """Net returns from the first trade on, so factor warm-up does not dilute metrics."""
+    traded = result["turnover"] > 0
+    if not traded.any():
+        return result["returns"].iloc[0:0]
+    return result["returns"].loc[traded.idxmax():]
+
+
 def calculate_performance_metrics(returns: pd.Series, risk_free_rate: float = 0.02) -> Dict[str, float]:
-    """Calculate institutional-grade performance and risk metrics."""
+    """Annualised performance and risk metrics from daily returns."""
+    keys = ["Total Return (%)", "CAGR (%)", "Volatility (%)", "Sharpe Ratio",
+            "Sortino Ratio", "Max Drawdown (%)", "Calmar Ratio"]
+    if len(returns) < 2:
+        return dict.fromkeys(keys, 0.0)
+
     daily_rf = (1.0 + risk_free_rate) ** (1.0 / 252.0) - 1.0
-    excess_returns = returns - daily_rf
-
-    total_return = (1.0 + returns).prod() - 1.0
-    days = len(returns)
-    cagr = (1.0 + total_return) ** (252.0 / max(days, 1)) - 1.0
-
+    excess = returns - daily_rf
+    wealth = (1.0 + returns).cumprod()
+    total_return = wealth.iloc[-1] - 1.0
+    cagr = max(1.0 + total_return, 0.0) ** (252.0 / len(returns)) - 1.0
     volatility = returns.std() * np.sqrt(252.0)
-    sharpe = (excess_returns.mean() * 252.0) / (volatility + 1e-8)
+    sharpe = excess.mean() * 252.0 / volatility if volatility > 1e-12 else 0.0
+    downside = np.sqrt((np.minimum(excess, 0.0) ** 2).mean() * 252.0)
+    sortino = excess.mean() * 252.0 / downside if downside > 1e-12 else 0.0
+    # The starting capital counts as the first peak
+    max_drawdown = (wealth / wealth.cummax().clip(lower=1.0) - 1.0).min()
+    calmar = cagr / abs(max_drawdown) if max_drawdown < 0 else 0.0
 
-    # Sortino ratio (downside deviation)
-    downside_returns = returns[returns < 0.0]
-    downside_vol = downside_returns.std() * np.sqrt(252.0) if len(downside_returns) > 0 else 1e-8
-    sortino = (excess_returns.mean() * 252.0) / (downside_vol + 1e-8)
-
-    # Max Drawdown
-    cum_returns = (1.0 + returns).cumprod()
-    rolling_max = cum_returns.cummax()
-    drawdowns = (cum_returns - rolling_max) / rolling_max
-    max_drawdown = drawdowns.min()
-
-    calmar = abs(cagr / (max_drawdown + 1e-8)) if max_drawdown != 0 else 0.0
-
-    return {
-        "Total Return (%)": float(total_return * 100),
-        "CAGR (%)": float(cagr * 100),
-        "Volatility (%)": float(volatility * 100),
-        "Sharpe Ratio": float(sharpe),
-        "Sortino Ratio": float(sortino),
-        "Max Drawdown (%)": float(max_drawdown * 100),
-        "Calmar Ratio": float(calmar)
-    }
+    values = [total_return * 100, cagr * 100, volatility * 100, sharpe, sortino, max_drawdown * 100, calmar]
+    return {k: float(v) for k, v in zip(keys, values)}

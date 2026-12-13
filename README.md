@@ -1,56 +1,62 @@
 # ⚡ Quant Research Workbench
 
-Institutional-grade **quantitative finance research platform**: vectorized backtesting, factor research, machine-learning alpha, and portfolio optimization — the exact skill set systematic trading firms and hedge funds hire for.
+[![CI](https://github.com/BTW-ITZAyaan/quant_workbench/actions/workflows/ci.yml/badge.svg)](https://github.com/BTW-ITZAyaan/quant_workbench/actions/workflows/ci.yml)
+
+A Streamlit and Python workbench for researching equity factor strategies: backtesting with trading
+costs, factor IC analysis, a LightGBM model, portfolio optimizers and walk-forward validation.
+
+**Live app:** https://quant-workbench.streamlit.app/
 
 ## Features
 
-- **Backtesting Engine** — Vectorized, multi-asset, realistic transaction costs (commission + half-spread + square-root market impact)
-- **Factor Library** — Momentum (12-1), Short-Term Reversal, Low-Volatility, Trend-Following with z-score normalization & winsorization, blended into a composite alpha signal
-- **IC Research Lab** — Spearman Information Coefficient analysis: IC mean/IR/t-stat, IC decay across horizons (1d→63d), quintile long-short spreads, factor crowding proxy
-- **ML Alpha (LightGBM)** — Gradient-boosted trees on a flattened (date × ticker) feature panel predicting 21-day forward returns; chronological train/validation split, early stopping, purged time-series CV; blended with rule-based factors in an ensemble
-- **Portfolio Optimization** — Max Sharpe Mean-Variance, Hierarchical Risk Parity (HRP), Risk Parity, **Black-Litterman** with custom investor views, Equal Weight
-- **Market Regime Detection** — Trend × Volatility state machine (Bull/Bear × Low/High Vol)
-- **Walk-Forward Validation** — Rolling 12M-train / 3M-test out-of-sample backtests with no lookahead
-- **Research Dashboard** — Interactive Streamlit app: 6 tabs (Backtest, Factor Lab, ML Alpha, Optimizer, Regime, Walk-Forward)
-- **Testing** — Pytest suite (11 tests) covering engine, factors, IC, optimizers, and walk-forward structure
+- **Backtester**: positions drift between monthly rebalances; costs are commission + half-spread + volatility-scaled square-root market impact
+- **Factors**: 12-1 momentum, 5-day reversal, low volatility, 50/200 trend, winsorised and z-scored
+- **Factor lab**: rank IC on h-day forward returns, overlap-adjusted t-stat, IC decay, bucket spreads
+- **ML model**: LightGBM on cross-sectionally demeaned 21-day returns, purged 60/20/20 split by date
+- **Optimizers**: Risk Parity, Hierarchical Risk Parity, Black-Litterman with a view, capped Max Sharpe
+- **Walk-forward**: picks a factor mix on 12 months, trades it on the next 3, stitched into one backtest
+- **Benchmarks**: every backtest is shown against equal weight and SPY
 
-## Quick Start
+## Quick start
 
 ```bash
-# Install dependencies
 pip install -r requirements.txt
-
-# Run full multi-factor backtest + walk-forward comparison
-python run_backtest.py
-
-# Launch interactive research dashboard
+python run_backtest.py            # live data from Yahoo Finance
+python run_backtest.py --demo     # offline, synthetic data
 streamlit run research/dashboard.py
 ```
 
-## Architecture
+Tests and lint:
 
-```
-quant-workbench/
-├── backtest/       # Vectorized engine, cost models, performance metrics, walk-forward
-├── factors/        # Factor library, IC analysis, ML alpha (LightGBM)
-├── portfolio/      # MV/HRP/Risk-Parity optimizers, Black-Litterman
-├── data/           # yfinance data provider
-├── research/       # Streamlit dashboard (6 research tabs)
-└── tests/          # Pytest suite
+```bash
+pip install -r requirements-dev.txt
+pytest -q && ruff check .
 ```
 
-## Methodology Highlights
+## Layout
 
-- **No lookahead**: signal weights are lagged one period before execution; walk-forward windows use only data up to each split point
-- **No curve-fitting**: ML validation is chronological (never shuffled); purged CV inserts a gap equal to the forward-return horizon to kill target leakage
-- **Cost realism**: per-trade costs = commission + half-spread + √(trade size / ADV) market impact
-- **Factor hygiene**: cross-sectional winsorization (3σ) + z-score normalization on every rebalance date
+```
+backtest/    engine, costs, metrics, walk-forward
+factors/     factor library, IC analysis, LightGBM model
+portfolio/   optimizers, Black-Litterman
+data/        Yahoo Finance loader and synthetic generator
+research/    Streamlit dashboard
+tests/       pytest suite, including lookahead and leakage checks
+```
+
+## Assumptions and limitations
+
+- Trades fill at the close that produced the signal. Real fills would be later.
+- The default universe is today's large caps, so results carry **survivorship bias**.
+- A handful of assets is too few for reliable cross-sectional IC or ML conclusions.
+- Long-only; idle cash earns nothing; no taxes or borrow costs.
+- Walk-forward only selects among a few fixed mixes, and those mixes were designed with hindsight.
+
+This is a research and learning project, not investment advice.
 
 ## Roadmap
 
-- [x] IC decay & quintile analysis
-- [x] Walk-forward validation framework
-- [x] Black-Litterman optimizer
-- [x] ML alpha signals (LightGBM)
-- [ ] Live paper trading (Alpaca)
-- [ ] MLflow experiment tracking
+- [ ] Larger, point-in-time universe
+- [ ] Next-day execution option
+- [ ] Paper trading (Alpaca)
+- [ ] Experiment tracking

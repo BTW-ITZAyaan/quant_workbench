@@ -1,6 +1,9 @@
+from typing import Dict, Optional, Tuple
+
 import numpy as np
 import pandas as pd
-from typing import Dict, Optional, Tuple
+
+from portfolio.constraints import solve_long_only
 
 
 class BlackLittermanModel:
@@ -48,17 +51,18 @@ class BlackLittermanModel:
         if not views:
             return pi, cov_matrix
 
-        P = np.zeros((len(views), n))
-        Q = np.zeros(len(views))
-
-        for i, (view_name, (asset_list, expected_ret)) in enumerate(views.items()):
-            valid_assets = [a for a in asset_list if a in assets]
-            if not valid_assets:
+        rows, targets = [], []
+        for asset_list, expected_ret in views.values():
+            valid = [a for a in asset_list if a in assets]
+            if not valid:
                 continue
-            w = 1.0 / len(valid_assets)
-            for a in valid_assets:
-                P[i, assets.index(a)] = w
-            Q[i] = expected_ret
+            row = np.zeros(n)
+            row[[assets.index(a) for a in valid]] = 1.0 / len(valid)
+            rows.append(row)
+            targets.append(expected_ret)
+        if not rows:
+            return pi, cov_matrix
+        P, Q = np.array(rows), np.array(targets)
 
         cov = cov_matrix.values
         tau_cov = self.tau * cov
@@ -78,19 +82,10 @@ class BlackLittermanModel:
         mu_bl: pd.Series,
         cov_matrix: pd.DataFrame
     ) -> pd.Series:
-        """Optimize weights given posterior expected returns: w = (delta*Sigma)^-1 * mu."""
-        cov = cov_matrix.values
-        w_unconstrained = np.linalg.solve(self.risk_aversion * cov, mu_bl.values)
-
-        # Soft constraint: no shorting, cap weights
-        w = np.maximum(w_unconstrained, 0.0)
-        w = np.minimum(w, self.max_weight)
-
-        if w.sum() <= 0:
-            w = np.ones(len(w)) / len(w)
-        else:
-            w = w / w.sum()
-
+        """Long-only, capped mean-variance weights on the posterior returns."""
+        cov, mu = cov_matrix.to_numpy(), mu_bl.to_numpy()
+        w = solve_long_only(lambda w: 0.5 * self.risk_aversion * w @ cov @ w - w @ mu,
+                            len(mu), self.max_weight)
         return pd.Series(w, index=mu_bl.index)
 
     def run(
@@ -99,7 +94,7 @@ class BlackLittermanModel:
         market_weights: Optional[pd.Series] = None,
         views: Optional[Dict[str, Tuple[list, float]]] = None
     ) -> Dict[str, pd.Series]:
-        """Full Black-Litterman pipeline."""
+        """Full pipeline. cov_matrix and view returns must use the same (annual) units."""
         n = len(cov_matrix)
 
         if market_weights is None:
@@ -119,44 +114,3 @@ class BlackLittermanModel:
             "posterior_returns": mu_bl,
             "weights": weights
         }
-
-
-class MeanVarianceWithConstraints:
-    """Constrained Mean-Variance optimization (long-only, max weight, turnover penalty)."""
-
-    def __init__(self, risk_aversion: float = 2.5, max_weight: float = 0.30):
-        self.risk_aversion = risk_aversion
-        self.max_weight = max_weight
-
-    def optimize(
-        self,
-        expected_returns: pd.Series,
-        cov_matrix: pd.DataFrame,
-        previous_weights: Optional[pd.Series] = None,
-        turnover_penalty: float = 0.0
-    ) -> pd.Series:
-        """Maximize mu'w - (delta/2)*w'Sigma*w - penalty*||w - w_prev||_1 via projected iteration."""
-        n = len(expected_returns)
-        mu = expected_returns.values
-        cov = cov_matrix.values
-
-        # Projected gradient descent (no cvxpy dependency)
-        w = np.ones(n) / n
-        if previous_weights is not None:
-            prev = previous_weights.reindex(expected_returns.index).fillna(0.0).values
-        else:
-            prev = w.copy()
-
-        lr = 0.01
-        for _ in range(500):
-            grad = self.risk_aversion * cov @ w - mu
-            w = w - lr * grad
-            # Project onto simplex with box constraints
-            w = np.maximum(w, 0.0)
-            w = np.minimum(w, self.max_weight)
-            if w.sum() > 0:
-                w = w / w.sum()
-            else:
-                w = np.ones(n) / n
-
-        return pd.Series(w, index=expected_returns.index)

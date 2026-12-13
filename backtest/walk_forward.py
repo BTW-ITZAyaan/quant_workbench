@@ -1,11 +1,19 @@
-import numpy as np
+"""Walk-forward validation: choose on the train window, trade the next test window."""
+from typing import Callable, Dict, Optional, Union
+
 import pandas as pd
-from typing import Dict, List, Callable, Optional
-from backtest.engine import VectorizedBacktester, TransactionCostModel, calculate_performance_metrics
+
+from backtest.engine import (
+    TransactionCostModel,
+    VectorizedBacktester,
+    calculate_performance_metrics,
+    trim_to_first_trade,
+)
+
+WeightFunc = Callable[[pd.DataFrame], pd.DataFrame]
+
 
 class WalkForwardValidator:
-    """Out-of-sample Walk-Forward Backtesting to eliminate lookahead bias & overfitting."""
-
     def __init__(self, train_months: int = 12, test_months: int = 3, cost_model: Optional[TransactionCostModel] = None):
         self.train_months = train_months
         self.test_months = test_months
@@ -14,62 +22,64 @@ class WalkForwardValidator:
     def run_walk_forward(
         self,
         prices: pd.DataFrame,
-        weight_func: Callable[[pd.DataFrame], pd.DataFrame],
-        volume: Optional[pd.DataFrame] = None
-    ) -> Dict[str, pd.Series]:
-        """Execute rolling train/test splits and combine out-of-sample results into continuous series."""
+        strategies: Union[WeightFunc, Dict[str, WeightFunc]],
+        volume: Optional[pd.DataFrame] = None,
+    ) -> Dict:
+        """For each window, pick the strategy with the best train-window Sharpe.
+
+        Each strategy maps a price history to sparse rebalance targets. It is only
+        ever given prices up to the end of the current test window, and must be
+        causal (the target on date d may use prices up to d only).
+        """
+        if callable(strategies):
+            strategies = {"strategy": strategies}
+
+        bt = VectorizedBacktester(cost_model=self.cost_model)
         dates = prices.index
-        start_date = dates[0]
-        end_date = dates[-1]
-
-        oos_returns_list = []
-        oos_weights_list = []
-
-        current_start = start_date
-
+        oos_targets, selections = [], []
+        first_signal_day = None
+        k = 0
         while True:
-            train_end = current_start + pd.DateOffset(months=self.train_months)
+            start = dates[0] + pd.DateOffset(months=k * self.test_months)
+            train_end = start + pd.DateOffset(months=self.train_months)
             test_end = train_end + pd.DateOffset(months=self.test_months)
-
-            if train_end >= end_date:
+            if train_end >= dates[-1]:
                 break
+            k += 1
 
-            # Extract out-of-sample period
-            test_prices = prices.loc[(prices.index > train_end) & (prices.index <= test_end)]
-            test_volume = volume.loc[test_prices.index] if volume is not None and not volume.empty else None
+            history = prices.loc[:test_end]
+            targets = {name: func(history) for name, func in strategies.items()}
+            train_prices = prices.loc[start:train_end]
+            scores = {}
+            for name, target in targets.items():
+                result = bt.run(train_prices, target.loc[start:train_end], volume)
+                traded = trim_to_first_trade(result)
+                enough = len(traded) > 20
+                scores[name] = calculate_performance_metrics(traded)["Sharpe Ratio"] if enough else float("-inf")
+            best = max(scores, key=scores.get)
 
-            if len(test_prices) == 0:
-                break
+            signal_day = train_prices.index[-1]
+            chosen = targets[best]
+            current = chosen.loc[:signal_day].tail(1)
+            current.index = pd.DatetimeIndex([signal_day] * len(current))
+            later = chosen.loc[(chosen.index > signal_day) & (chosen.index <= test_end)]
+            oos_targets.append(pd.concat([current, later]))
+            first_signal_day = first_signal_day or signal_day
+            selections.append({"Test start": prices.index[prices.index > train_end][0].date(),
+                               "Selected": best, "Train Sharpe": scores[best]})
 
-            # Generate weights using history up to train_end (no lookahead)
-            historical_prices = prices.loc[:train_end]
-            full_period_prices = prices.loc[:test_end]
+        if not oos_targets:
+            empty = pd.Series(dtype=float)
+            return {"returns": empty, "equity_curve": empty, "selections": pd.DataFrame()}
 
-            computed_weights = weight_func(full_period_prices)
-            test_weights = computed_weights.loc[test_prices.index]
-
-            # Backtest out-of-sample slice
-            bt = VectorizedBacktester(cost_model=self.cost_model)
-            res = bt.run(test_prices, test_weights, test_volume)
-
-            oos_returns_list.append(res["returns"])
-            oos_weights_list.append(res["weights"])
-
-            current_start = current_start + pd.DateOffset(months=self.test_months)
-
-        if oos_returns_list:
-            combined_returns = pd.concat(oos_returns_list).sort_index()
-            combined_returns = combined_returns[~combined_returns.index.duplicated(keep='first')]
-
-            combined_weights = pd.concat(oos_weights_list).sort_index()
-            combined_weights = combined_weights[~combined_weights.index.duplicated(keep='first')]
-
-            equity_curve = 1_000_000.0 * (1.0 + combined_returns).cumprod()
-
-            return {
-                "returns": combined_returns,
-                "equity_curve": equity_curve,
-                "weights": combined_weights
-            }
-        else:
-            return {"returns": pd.Series(dtype=float), "equity_curve": pd.Series(dtype=float)}
+        combined = pd.concat(oos_targets)
+        combined = combined[~combined.index.duplicated(keep="last")].sort_index()
+        # One continuous backtest: no artificial liquidation between windows
+        result = bt.run(prices.loc[first_signal_day:], combined, volume)
+        returns = result["returns"].iloc[1:]
+        return {
+            "returns": returns,
+            "equity_curve": bt.initial_capital * (1.0 + returns).cumprod(),
+            "weights": result["weights"].iloc[1:],
+            "selections": pd.DataFrame(selections),
+        }
